@@ -1,0 +1,4 @@
+[functions.director-avatar-profiles]
+verify_jwt = false
+[functions.director-news]
+verify_jwt = false
