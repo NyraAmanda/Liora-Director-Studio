@@ -5,9 +5,9 @@
  if(!bridge||!$('avatarManager'))return;
  const form=$('avatarProfileForm');
  const MAX_PROFILES=3;
- const mapping={name:'profileName',description:'profileDescription',personality:'profilePersonality',base_style:'profileBaseStyle',colors:'profileColors',image_style:'profileImageStyle',font:'profileFont'};
+ const mapping={name:'profileName',description:'profileDescription',personality:'profilePersonality',base_style:'profileBaseStyle',colors:'profileColors',image_style:'profileImageStyle',font:'profileFont',tone:'profileTone',writing_style:'profileWritingStyle'};
  const analysisPrompt='Hilf mir, einen wiederverwendbaren Basisstil für meine Avatar-Inhalte zu beschreiben. Bitte mich um 3–5 bisherige Story-Slides und warte auf die Bilder. Sind sie bereits hochgeladen, nutze sie direkt. Analysiere wiederkehrende Farben, Schriftwirkung, Text-Hierarchie, Abstände, Bildsprache und Stimmung. Bewahre meinen erkennbaren Stil. Erfinde keine Schriftnamen; kennzeichne Farbwerte als Schätzungen. Übernimm keine Personenidentitäten oder bisherigen Storytexte. Beschreibe keine fest vorgeschriebenen Collagen, Raster, Textmengen, dekorativen Textwirkungen, Outfits oder einzelnen Szenen; diese werden pro Story separat gewählt. Gib die fertige Basis-Stilbeschreibung in genau einer kopierbaren Textbox aus, ohne Überschrift innerhalb der Box. Erstelle keine Bilder.';
- let manualSettings=null;
+ let cast=[];
  let profiles=[],editing=null,selected=null,preview='',dirty=false,busy=false,imageBusy=false,epoch=0,imageEpoch=0,loadEpoch=0,sessionId='';
  const session=()=>{const s=bridge.getSession();return s?s.email.toLowerCase()+':'+s.epoch:'';};
  const status=(id,text)=>{$(id).textContent=text;};
@@ -80,15 +80,39 @@
   for(const profile of profiles)picker.add(new Option(profile.name,profile.id));
   picker.value=selected?.id||'';
   const bubbles=$('avatarBubbles');bubbles.replaceChildren();
-  for(const profile of profiles)bubbles.append(createBubble(profile,selected?.id===profile.id,()=>{if(!busy)selectProfile(profile);}));
-  if(!profiles.length)bubbles.textContent='';
-  $('clearAvatarSelection').setAttribute('aria-pressed',String(!selected));
+  for(const profile of profiles){
+   const active=cast.some(p=>p.id===profile.id),primary=selected?.id===profile.id;
+   const button=createBubble(profile,active,()=>{if(!busy)toggleProfile(profile);});
+   button.setAttribute('aria-label',profile.name+(primary?' (Hauptavatar) – abwählen':active?' (Nebenfigur) – abwählen':' auswählen'));
+   if(active){const badge=document.createElement('small');badge.className='avatar-cast-role';badge.textContent=primary?'Hauptavatar':'Nebenfigur';button.append(badge);}
+   bubbles.append(button);
+  }
+  if(!profiles.length)bubbles.textContent='Noch keine Avatarprofile gespeichert.';
+  const primaryPicker=$('primaryAvatarProfile');primaryPicker.replaceChildren();
+  for(const profile of cast)primaryPicker.add(new Option(profile.name,profile.id));
+  primaryPicker.value=selected?.id||'';
+  $('primaryAvatarControl').hidden=cast.length<2;
+  $('clearAvatarSelection').setAttribute('aria-pressed',String(!cast.length));
   const image=$('selectedAvatarPreview');image.hidden=!selected?.preview;
   if(selected?.preview)image.src=selected.preview;else image.removeAttribute('src');
-  status('selectedAvatarInfo',selected?.name||'');
-  if($('floatingAvatar')){$('floatingAvatar').hidden=!selected||location.hash==='#avatars';$('floatingAvatar').setAttribute('aria-label',selected?'Aktiver Avatar: '+selected.name+' – Avatar wechseln':'Avatar auswählen');}
+  status('selectedAvatarInfo',selected?selected.name+(cast.length>1?' + '+(cast.length-1):''):'');
+  if($('floatingAvatar')){$('floatingAvatar').hidden=!selected||location.hash==='#avatars';$('floatingAvatar').setAttribute('aria-label',selected?'Hauptavatar: '+selected.name+' · '+cast.length+' ausgewählt – zur Auswahl':'Avatare auswählen');}
   bridge.setProfileMode?.(selected);
  }
+ function setCast(next,primaryId){
+  const unique=[...new Map(next.filter(Boolean).map(p=>[p.id,p])).values()].slice(0,MAX_PROFILES);
+  const previous=selected;
+  cast=unique;selected=cast.find(p=>p.id===primaryId)||cast[0]||null;
+  if(selected){if(!previous||previous!==selected)bridge.apply(selected);}
+  else if(previous)bridge.clearApplied?.();
+  renderPicker();status('avatarPickerStatus','');
+ }
+ function addProfile(profile){if(!cast.some(p=>p.id===profile.id))setCast([...cast,profile],selected?.id);}
+ function toggleProfile(profile){
+  if(cast.some(p=>p.id===profile.id))setCast(cast.filter(p=>p.id!==profile.id),selected?.id);
+  else addProfile(profile);
+ }
+ function clearSelection(){setCast([],null);}
  async function loadProfiles(){
   if(!sessionId)return;
   const request=++loadEpoch,currentEpoch=epoch;
@@ -97,31 +121,28 @@
    const data=await bridge.request('list');
    if(currentEpoch!==epoch||request!==loadEpoch)return;
    profiles=Array.isArray(data.profiles)?data.profiles:[];
-   if(selected){
-    const latest=profiles.find(profile=>profile.id===selected.id);
-    if(!latest){clearSelection();}
-    // Keep the current story settings unchanged until explicitly selected again.
-   }
-   renderList();renderPicker();
+   // Do not silently replace an in-progress profile snapshot; remove unavailable profiles only.
+   const available=cast.filter(chosen=>profiles.some(p=>p.id===chosen.id));
+   if(available.length!==cast.length)setCast(available,selected?.id);else renderPicker();
+   renderList();
    status('avatarManagerStatus','Profile aus deinem Kundenzugang geladen.');status('avatarPickerStatus','');
   }catch(error){if(currentEpoch!==epoch||request!==loadEpoch)return;status('avatarManagerStatus',error.message);status('avatarPickerStatus',error.message);}
  }
- function selectProfile(profile){
-  if(!selected)manualSettings=bridge.captureManualSettings?.()||null;
-  selected=profile;bridge.apply(profile);renderPicker();status('avatarPickerStatus','');
- }
- function clearSelection(){
-  selected=null;bridge.restoreManualSettings?.(manualSettings);manualSettings=null;bridge.invalidate();renderPicker();
- }
- $('clearAvatarSelection').addEventListener('click',()=>{if(!busy){clearSelection();status('avatarPickerStatus','');}});
+ $('clearAvatarSelection').addEventListener('click',()=>{if(!busy)clearSelection();});
  $('editSelectedAvatarStyle').addEventListener('click',()=>{
   if(busy||!selected||!discard())return;
   resetEditor(profiles.find(profile=>profile.id===selected.id)||selected);navigate('avatars');
  });
+ // Keep the former single-select interface compatible with previous clients and automation.
  $('selectedAvatarProfile').addEventListener('change',()=>{
   if(busy){$('selectedAvatarProfile').value=selected?.id||'';return;}
   const profile=profiles.find(p=>p.id===$('selectedAvatarProfile').value);
-  if(profile)selectProfile(profile);else clearSelection();
+  if(profile)setCast([profile],profile.id);else clearSelection();
+ });
+ $('primaryAvatarProfile').addEventListener('change',()=>{
+  if(busy){$('primaryAvatarProfile').value=selected?.id||'';return;}
+  const id=$('primaryAvatarProfile').value;
+  if(cast.some(p=>p.id===id))setCast(cast,id);
  });
  $('newAvatar').addEventListener('click',()=>{if(!busy&&profiles.length<MAX_PROFILES&&discard())resetEditor();});
  $('reloadAvatars').addEventListener('click',()=>{if(!busy&&discard()){resetEditor();loadProfiles();}});
@@ -158,12 +179,12 @@
    const data=await bridge.request('save',{profile,expectedUpdatedAt});
    if(currentEpoch!==epoch)return;
    profiles=[data.profile,...profiles.filter(p=>p.id!==data.profile.id)];
-   if(selected?.id===data.profile.id){selected=data.profile;bridge.apply(selected);}
+   if(cast.some(p=>p.id===data.profile.id))setCast(cast.map(p=>p.id===data.profile.id?data.profile:p),selected?.id);
    resetEditor(data.profile);renderPicker();status('avatarEditorStatus','✓ Profil in deinem Kundenzugang gespeichert. Auf anderen Geräten über „Neu laden“ abrufen.');
   }catch(error){if(currentEpoch===epoch)status('avatarEditorStatus',error.message);}
   finally{if(currentEpoch===epoch){busy=false;form.inert=false;}}
  });
- $('useAvatarProfile').addEventListener('click',()=>{if(!busy&&editing&&!dirty){selectProfile(editing);navigate('story');}});
+ $('useAvatarProfile').addEventListener('click',()=>{if(!busy&&editing&&!dirty){addProfile(editing);navigate('story');}});
  $('deleteAvatarProfile').addEventListener('click',async()=>{
   if(busy||!editing)return;
   if(!window.confirm('Profil „'+editing.name+'“ aus deiner Auswahl entfernen? Bereits erstellte Storys bleiben erhalten.'))return;
@@ -171,7 +192,7 @@
   try{
    await bridge.request('delete',{id:profile.id,expectedUpdatedAt:profile.updated_at});
    if(currentEpoch!==epoch)return;
-   profiles=profiles.filter(p=>p.id!==profile.id);if(selected?.id===profile.id)clearSelection();
+   profiles=profiles.filter(p=>p.id!==profile.id);if(cast.some(p=>p.id===profile.id))setCast(cast.filter(p=>p.id!==profile.id),selected?.id);
    resetEditor();renderPicker();status('avatarEditorStatus','Profil entfernt.');
   }catch(error){if(currentEpoch===epoch)status('avatarEditorStatus',error.message);}
   finally{if(currentEpoch===epoch){busy=false;form.inert=false;}}
@@ -183,11 +204,26 @@
  function onSession(){
   const next=session();if(next===sessionId)return;
   if(selected)bridge.clearApplied?.();
-  sessionId=next;epoch++;loadEpoch++;profiles=[];selected=null;manualSettings=null;busy=false;form.inert=false;resetEditor();renderPicker();
+  sessionId=next;epoch++;loadEpoch++;profiles=[];selected=null;cast=[];busy=false;form.inert=false;resetEditor();renderPicker();
   status('avatarManagerStatus','');status('avatarPickerStatus','');status('profileStyleCopyStatus','');status('avatarDescriptionCopyStatus','');
   if(sessionId)loadProfiles();
  }
- window.lioraAvatarProfiles={reapplyBasis:()=>{if(selected)bridge.apply(selected);},hasSelectedProfile:()=>!!selected&&sessionId===session(),getPromptContext:()=>selected&&sessionId===session()?'GESPEICHERTE FIGUR: '+selected.name+'\nFeste Merkmale: '+selected.description+'\nPersönlichkeit (bei Mimik, Gestik und Sprache berücksichtigen): '+selected.personality+'\nDas Vorschaubild aus der Director & Studio wurde NICHT an diesen Chat übertragen. Fordere das Avatar-Referenzbild im Chat an und warte auf den Upload. Nutze die hier beschriebene Persönlichkeit; stelle sie nicht durch einen neutralen Standardcharakter zurück.':''};
+ function castPromptContext({visuals=true}={}){
+  if(!selected||sessionId!==session())return '';
+  const ordered=[selected,...cast.filter(p=>p.id!==selected.id)];
+  const lines=[
+   ordered.length===1?'GESPEICHERTE FIGUR: '+selected.name:'GESPEICHERTE FIGUREN · HAUPTAVATAR: '+selected.name,
+   'Schreibstimme, Markenstil und globale Gestaltung ausschliesslich nach Hauptavatar und den Auftragsangaben ausrichten. Fehlender Grundton oder Schreibstil des Hauptavatars wird durch das jeweilige spätere Eingabefeld ergänzt, niemals durch das Profil einer Nebenfigur. Dialoge klar der jeweiligen Figur zuordnen.'
+  ];
+  for(const [i,profile] of ordered.entries()){
+   lines.push('FIGUR '+String.fromCharCode(65+i)+' · '+(i===0?'Hauptavatar':'Nebenfigur')+': '+profile.name);
+   if(visuals)lines.push('Individuelle feste Merkmale: '+(profile.description||'Nur aus eigener Originalreferenz ableiten.'));
+   if(profile.personality)lines.push('Eigene Persönlichkeit für Mimik, Gestik und Dialog: '+profile.personality);
+  }
+  if(visuals)lines.push('Die Vorschaubilder der Director & Studio wurden NICHT an diesen Chat übertragen. Fordere für jede tatsächlich vorkommende Figur ihr eigenes Original-Avatarbild im Chat an; erst anhand tatsächlich vorliegender Bilder eindeutig zuordnen. Outfit- und Make-up-Referenzen pro Figur getrennt benennen und an die richtige Identität binden. Keine Gesichtszüge, Outfits, Make-up-, Haut- oder Haarmerkmale zwischen Figuren übertragen. Ein Outfitwunsch für alle bedeutet nicht automatisch identische Kleidung. Nebenfiguren bestimmen weder Markenfarben noch Typografie oder globale Schreibstimme.');
+  return lines.join('\n');
+ }
+ window.lioraAvatarProfiles={reapplyBasis:()=>{if(selected)bridge.apply(selected);},clearSelection,hasSelectedProfile:()=>!!selected&&sessionId===session(),getPromptContext:castPromptContext};
  window.addEventListener('liora-session-changed',onSession);
  window.addEventListener('beforeunload',event=>{if(dirty&&sessionId){event.preventDefault();event.returnValue='';}});
  resetEditor();onSession();
